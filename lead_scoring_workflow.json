@@ -1,0 +1,119 @@
+{
+  "name": "Project 6 - AI Lead Scoring from Google Sheet",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "hours", "hoursInterval": 6 }] }
+      },
+      "id": "p6-001",
+      "name": "Trigger Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [60, 300]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "documentId": { "__rl": true, "value": "YOUR_SHEET_ID", "mode": "id" },
+        "sheetName": { "__rl": true, "value": "Sheet1", "mode": "name" },
+        "filtersUI": { "values": [{ "lookupColumn": "Score_Status", "lookupValue": "Pending" }] },
+        "options": { "returnFirstMatch": true }
+      },
+      "id": "p6-002",
+      "name": "Read Unscored Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "c1", "leftValue": "={{ $json.Company_Name }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty" } }],
+          "combinator": "and"
+        }
+      },
+      "id": "p6-003",
+      "name": "Has Lead Data?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $input.item.json;\nconst prompt = 'You are a B2B export lead scoring expert. Score this buyer lead for an Indian exporter.\\n\\nExporter sells: YOUR_PRODUCT\\nTop target markets: YOUR_TARGET_COUNTRIES\\n\\nLead details:\\n- Company: ' + (row.Company_Name || '') + '\\n- Country: ' + (row.Country || '') + '\\n- Industry: ' + (row.Industry || '') + '\\n- Company Size: ' + (row.Company_Size || 'Unknown') + '\\n- Has Email: ' + (row.Email_Address ? 'Yes' : 'No') + '\\n- Has Owner Name: ' + (row.Owner_Name ? 'Yes' : 'No') + '\\n- Has LinkedIn: ' + (row.LinkedIn_Company ? 'Yes' : 'No') + '\\n\\nScore from 0-100. Consider:\\n1. Is this country a major importer of YOUR_PRODUCT?\\n2. Does industry match typical buyers?\\n3. Data completeness (email + contact = higher score)\\n4. Company size relative to import potential\\n\\nReturn ONLY JSON (no explanation):\\n{\"score\": 75, \"label\": \"WARM\", \"reason\": \"2 sentence explanation\"}';\n\nreturn { ...row, scoring_prompt: prompt };"
+      },
+      "id": "p6-004",
+      "name": "Build Scoring Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer YOUR_GROQ_KEY" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'llama-3.3-70b-versatile', messages: [{ role: 'user', content: $json.scoring_prompt }], max_tokens: 300, temperature: 0 }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "p6-005",
+      "name": "AI Score Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResp = $input.item.json;\nconst row = $('Build Scoring Prompt').item.json;\n\nlet score = 50;\nlet label = 'COLD';\nlet reason = '';\n\ntry {\n  const raw = aiResp.choices[0].message.content || '';\n  const clean = raw.replace(/```json/gi,'').replace(/```/g,'').trim();\n  const parsed = JSON.parse(clean);\n  score = Math.min(100, Math.max(0, parseInt(parsed.score) || 50));\n  label = parsed.label || (score >= 80 ? 'HOT' : score >= 60 ? 'WARM' : score >= 40 ? 'COLD' : 'SKIP');\n  reason = parsed.reason || '';\n} catch(e) {\n  reason = 'Scoring error - default score applied';\n}\n\nconst labelEmoji = { HOT: 'HOT', WARM: 'WARM', COLD: 'COLD', SKIP: 'SKIP' };\n\nreturn {\n  row_number: row.Row_Number,\n  Lead_Score: score,\n  Lead_Label: labelEmoji[label] || label,\n  Score_Status: 'Scored',\n  Score_Reason: reason,\n  Scored_At: new Date().toISOString()\n};"
+      },
+      "id": "p6-006",
+      "name": "Parse Score Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1060, 300]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": { "__rl": true, "value": "YOUR_SHEET_ID", "mode": "id" },
+        "sheetName": { "__rl": true, "value": "Sheet1", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Lead_Score": "={{ $json.Lead_Score }}",
+            "Lead_Label": "={{ $json.Lead_Label }}",
+            "Score_Status": "={{ $json.Score_Status }}",
+            "Score_Reason": "={{ $json.Score_Reason }}",
+            "Scored_At": "={{ $json.Scored_At }}",
+            "Row_Number": "={{ $json.row_number }}"
+          },
+          "matchingColumns": ["Row_Number"]
+        }
+      },
+      "id": "p6-007",
+      "name": "Write Score to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.2,
+      "position": [1260, 300]
+    }
+  ],
+  "connections": {
+    "Trigger Every 6 Hours": { "main": [[{ "node": "Read Unscored Lead", "type": "main", "index": 0 }]] },
+    "Read Unscored Lead": { "main": [[{ "node": "Has Lead Data?", "type": "main", "index": 0 }]] },
+    "Has Lead Data?": { "main": [[{ "node": "Build Scoring Prompt", "type": "main", "index": 0 }], []] },
+    "Build Scoring Prompt": { "main": [[{ "node": "AI Score Lead", "type": "main", "index": 0 }]] },
+    "AI Score Lead": { "main": [[{ "node": "Parse Score Result", "type": "main", "index": 0 }]] },
+    "Parse Score Result": { "main": [[{ "node": "Write Score to Sheet", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata" },
+  "tags": ["Lead Scoring", "AI", "Google Sheets", "B2B"],
+  "pinData": {}, "staticData": null, "versionId": "1"
+}
